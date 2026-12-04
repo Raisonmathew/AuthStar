@@ -124,8 +124,8 @@ pub async fn seed_tenant(
             r#"
             INSERT INTO eiaa_capsules
                 (tenant_id, action, policy_version, meta, policy_hash_b64, capsule_hash_b64,
-                 compiler_kid, compiler_sig_b64, wasm_bytes, ast_bytes, principal_type)
-            VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, 'human')
+                 compiler_kid, compiler_sig_b64, wasm_bytes, ast_bytes)
+            VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9)
             ON CONFLICT DO NOTHING
             "#,
         )

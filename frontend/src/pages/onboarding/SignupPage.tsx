@@ -5,14 +5,12 @@
  *   Step 1 (org):     Org name + slug
  *   Step 2 (admin):   Admin email + password → calls POST /api/v1/tenants/provision
  *   Step 3 (key):     Show SDK key once with fingerprint + "I've saved it" gate
- *   Step 4 (done):    Workspace ready → dashboard
+ *   Step 4 (done):    Workspace ready → sign in to the new workspace
  */
 
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api/client';
-import { useAuth } from '../../features/auth/AuthContext';
-import type { User } from '../../features/auth/types';
 
 // ─── API types ────────────────────────────────────────────────────────────────
 
@@ -37,16 +35,20 @@ function slugify(s: string) {
 
 interface OrgStepProps {
   orgName: string; orgSlug: string;
+  loading: boolean; error: string | null;
   onChange: (name: string, slug: string) => void;
   onNext: () => void;
 }
-function OrgStep({ orgName, orgSlug, onChange, onNext }: OrgStepProps) {
+function OrgStep({ orgName, orgSlug, loading, error, onChange, onNext }: OrgStepProps) {
   return (
     <div className="space-y-5">
       <div>
         <h2 className="text-lg font-semibold text-gray-900">Create your workspace</h2>
         <p className="text-sm text-gray-500 mt-1">Your organisation name appears in audit logs.</p>
       </div>
+      {error && (
+        <div role="alert" className="rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">{error}</div>
+      )}
       <div className="space-y-3">
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">Organisation name</label>
@@ -63,9 +65,9 @@ function OrgStep({ orgName, orgSlug, onChange, onNext }: OrgStepProps) {
             onChange={(e) => onChange(orgName, e.target.value)} />
         </div>
       </div>
-      <button onClick={onNext} disabled={!orgName.trim() || !orgSlug.trim()}
+      <button onClick={onNext} disabled={loading || !orgName.trim() || !orgSlug.trim()}
         className="w-full rounded-md bg-blue-600 py-2 px-4 text-sm font-medium text-white disabled:opacity-50 hover:bg-blue-700">
-        Continue
+        {loading ? 'Checking slug…' : 'Continue'}
       </button>
     </div>
   );
@@ -78,8 +80,9 @@ interface AdminStepProps {
   loading: boolean; error: string | null;
   onChange: (f: { email?: string; password?: string; firstName?: string; lastName?: string }) => void;
   onSubmit: () => void;
+  onBack: () => void;
 }
-function AdminStep({ email, password, firstName, lastName, loading, error, onChange, onSubmit }: AdminStepProps) {
+function AdminStep({ email, password, firstName, lastName, loading, error, onChange, onSubmit, onBack }: AdminStepProps) {
   return (
     <div className="space-y-5">
       <div>
@@ -117,6 +120,10 @@ function AdminStep({ email, password, firstName, lastName, loading, error, onCha
       <button onClick={onSubmit} disabled={loading || !email.trim() || !password.trim()}
         className="w-full rounded-md bg-blue-600 py-2 px-4 text-sm font-medium text-white disabled:opacity-50 hover:bg-blue-700">
         {loading ? 'Creating your workspace…' : 'Create workspace'}
+      </button>
+      <button type="button" onClick={onBack} disabled={loading}
+        className="w-full rounded-md border border-gray-300 bg-white py-2 px-4 text-sm font-medium text-gray-700 disabled:opacity-50 hover:bg-gray-50">
+        ← Back
       </button>
     </div>
   );
@@ -172,17 +179,17 @@ function KeyStep({ apiKey, fingerprint, onNext }: KeyStepProps) {
 
 // ─── Step: Done ───────────────────────────────────────────────────────────────
 
-function DoneStep() {
+function DoneStep({ orgSlug }: { orgSlug: string }) {
   const navigate = useNavigate();
   return (
     <div className="space-y-5">
       <div>
         <h2 className="text-lg font-semibold text-gray-900">Your workspace is ready</h2>
-        <p className="text-sm text-gray-500 mt-1">You can now configure authentication from the dashboard.</p>
+        <p className="text-sm text-gray-500 mt-1">Sign in with the admin account you just created.</p>
       </div>
-      <button onClick={() => navigate('/admin/dashboard')}
+      <button onClick={() => navigate(`/u/${orgSlug}`)}
         className="w-full rounded-md bg-blue-600 py-2 px-4 text-sm font-medium text-white hover:bg-blue-700">
-        Go to dashboard →
+        Sign in to your workspace →
       </button>
     </div>
   );
@@ -195,7 +202,6 @@ const STEP_LABELS: Record<Step, string> = { org: 'Workspace', admin: 'Account', 
 const STEP_ORDER: Step[] = ['org', 'admin', 'key', 'done'];
 
 export default function SignupPage() {
-  const { setAuth } = useAuth();
   const [step, setStep] = useState<Step>('org');
   const [orgName, setOrgName] = useState('');
   const [orgSlug, setOrgSlug] = useState('');
@@ -208,6 +214,28 @@ export default function SignupPage() {
   const [provision, setProvision] = useState<ProvisionResponse | null>(null);
 
   const stepIndex = STEP_ORDER.indexOf(step);
+
+  // ── Step 1: Validate slug before moving on ──────────────────────────────────
+  const handleOrgNext = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.get<{ available: boolean; message: string | null }>(
+        '/api/v1/tenants/slug-available',
+        { params: { slug: orgSlug } },
+      );
+      if (!res.data.available) {
+        setError(res.data.message ?? 'That slug is not available');
+        return;
+      }
+      setStep('admin');
+    } catch {
+      // Check is advisory — provisioning re-validates, so don't block on a failed lookup.
+      setStep('admin');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   // ── Step 2: Provision tenant ────────────────────────────────────────────────
   const handleProvision = async () => {
@@ -223,24 +251,18 @@ export default function SignupPage() {
         last_name: lastName || undefined,
       });
       setProvision(res.data);
-      // Auto-login: establishes the session in AuthContext so "Go to dashboard"
-      // lands in the admin shell without bouncing back to the login page.
-      try {
-        const loginRes = await api.post<{ jwt: string; user: User }>('/api/v1/sign-in', {
-          identifier: email,
-          password,
-          tenantId: res.data.tenant_id,
-        });
-        setAuth(loginRes.data.jwt, loginRes.data.user);
-      } catch {
-        // Non-fatal: user can still log in manually from the dashboard button
-      }
+      // No auto-login: /api/v1/sign-in issues a provisional AAL1 session that
+      // `admin:manage` rejects, which sent the admin shell into a redirect loop.
+      // The new admin signs in through their workspace's hosted flow instead.
       setStep('key');
     } catch (err: unknown) {
       // Axios wraps the server response — extract the backend message if present.
       const axiosMsg = (err as any)?.response?.data?.error?.message
         ?? (err as any)?.response?.data?.message;
-      setError(axiosMsg ?? (err instanceof Error ? err.message : 'Something went wrong. Please try again.'));
+      const msg = axiosMsg ?? (err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+      setError(msg);
+      // Slug problems belong to step 1 — send the user back to fix them there.
+      if (/slug/i.test(msg)) setStep('org');
     } finally {
       setLoading(false);
     }
@@ -277,9 +299,9 @@ export default function SignupPage() {
         {/* Card */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
           {step === 'org' && (
-            <OrgStep orgName={orgName} orgSlug={orgSlug}
-              onChange={(name, slug) => { setOrgName(name); setOrgSlug(slug); }}
-              onNext={() => setStep('admin')} />
+            <OrgStep orgName={orgName} orgSlug={orgSlug} loading={loading} error={error}
+              onChange={(name, slug) => { setOrgName(name); setOrgSlug(slug); setError(null); }}
+              onNext={handleOrgNext} />
           )}
           {step === 'admin' && (
             <AdminStep email={email} password={password} firstName={firstName} lastName={lastName}
@@ -290,7 +312,8 @@ export default function SignupPage() {
                 if (f !== undefined) setFirstName(f);
                 if (l !== undefined) setLastName(l);
               }}
-              onSubmit={handleProvision} />
+              onSubmit={handleProvision}
+              onBack={() => { setError(null); setStep('org'); }} />
           )}
           {step === 'key' && provision && (
             <KeyStep
@@ -298,7 +321,7 @@ export default function SignupPage() {
               fingerprint={provision.key_fingerprint}
               onNext={() => setStep('done')} />
           )}
-          {step === 'done' && <DoneStep />}
+          {step === 'done' && <DoneStep orgSlug={provision?.org_slug ?? orgSlug} />}
         </div>
 
         <p className="text-center text-xs text-gray-400 mt-4">

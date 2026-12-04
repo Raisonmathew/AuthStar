@@ -394,6 +394,21 @@ fn outcome_to_steps_opt(outcome: &str, stepup_methods: &[String]) -> Option<Vec<
 
 // ============================================================================
 
+/// Templates for which `translate_to_program` derives a match condition from the
+/// template slug when the rule has no explicit conditions. Keep in sync with the
+/// fallback `match` in the primary-condition extractor above.
+fn template_has_implicit_condition(slug: &str) -> bool {
+    matches!(
+        slug,
+        "block_high_risk"
+            | "impossible_travel"
+            | "new_device_stepup"
+            | "vpn_tor_detection"
+            | "require_verified_email"
+            | "time_based_access"
+    )
+}
+
 /// Validate the compiled AST for semantic correctness.
 /// Returns a list of validation warnings (non-fatal) and errors (fatal).
 pub fn validate_ast(ast: &serde_json::Value, _action_key: &str) -> Result<Vec<String>, AppError> {
@@ -426,7 +441,10 @@ pub fn validate_ast(ast: &serde_json::Value, _action_key: &str) -> Result<Vec<St
                 let rid = rule.get("id").and_then(|v| v.as_str()).unwrap_or("?");
                 let conditions = rule.get("conditions").and_then(|c| c.as_array());
 
-                if conditions.map(|c| c.is_empty()).unwrap_or(true) {
+                let template = rule.get("template").and_then(|v| v.as_str()).unwrap_or("");
+                if conditions.map(|c| c.is_empty()).unwrap_or(true)
+                    && !template_has_implicit_condition(template)
+                {
                     warnings.push(format!(
                         "Rule {rid} (group {gid}, index {ri}) has no conditions — \
                          it will always match."

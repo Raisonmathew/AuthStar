@@ -3,6 +3,7 @@ import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '../features/auth/AuthContext';
 import { api } from '../lib/api/client';
+import { AUTH_STEP_UP_COMPLETE, AUTH_STEP_UP_CANCELLED } from '../lib/events';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 
 // Inline SVG icons — consistent sizing with w-5 h-5
@@ -104,6 +105,8 @@ export default function AdminLayout() {
     const { isAuthenticated, isLoading, user, logout, token } = useAuth();
     // Server-driven admin gate. Tri-state:
     //   - 'checking': probe in flight, render a placeholder (no children yet)
+    //   - 'stepup'  : capsule asked for a higher AAL; the global StepUpModal is
+    //                 open and we wait for it to complete or be cancelled
     //   - 'allowed' : `EiaaAuthzLayer::AdminManage` capsule said Allow → render shell
     //   - 'denied'  : capsule said Deny (or 401/network) → redirect away
     //
@@ -113,7 +116,7 @@ export default function AdminLayout() {
     // `/api/admin/v1/whoami` is the only acceptable "is this caller an
     // admin?" question — and the answer comes from the capsule, not the
     // token.
-    const [adminAccess, setAdminAccess] = useState<'checking' | 'allowed' | 'denied'>('checking');
+    const [adminAccess, setAdminAccess] = useState<'checking' | 'stepup' | 'allowed' | 'denied'>('checking');
 
     useEffect(() => {
         if (isLoading) return;
@@ -132,25 +135,59 @@ export default function AdminLayout() {
         // causing the first click after a refresh to go nowhere.
         setAdminAccess(prev => prev === 'allowed' ? 'allowed' : 'checking');
         let cancelled = false;
-        (async () => {
+        let waitingForStepUp = false;
+        let afterStepUp = false;
+
+        const probe = async () => {
             try {
                 await api.get('/api/admin/v1/whoami');
                 if (!cancelled) setAdminAccess('allowed');
             } catch (err: unknown) {
                 if (cancelled) return;
-                const status = (err as { response?: { status?: number } })?.response?.status;
-                if (status === 401) {
+                const resp = (err as { response?: { status?: number; data?: { error?: string } } })?.response;
+                if (resp?.status === 401) {
                     setAdminAccess('denied');
                     return;
+                }
+                // 403 AUTH_STEP_UP_REQUIRED: the API client has already opened
+                // the StepUpModal. Stay on the admin route and re-probe once
+                // the user completes it, instead of bouncing to the profile.
+                if (resp?.status === 403 && resp.data?.error === 'AUTH_STEP_UP_REQUIRED' && !afterStepUp) {
+                    waitingForStepUp = true;
+                    setAdminAccess('stepup');
+                    return;
+                }
+                if (afterStepUp && resp?.data?.error === 'AUTH_STEP_UP_REQUIRED') {
+                    toast.error('Admin access needs a higher assurance level than this session has (for example a passkey).');
                 }
                 // 403 (capsule denied) or any other failure → not an admin
                 // session for this caller. Send them to the user surface.
                 setAdminAccess('denied');
                 navigate('/account/profile');
             }
-        })();
+        };
+
+        const onStepUpComplete = () => {
+            if (!waitingForStepUp) return;
+            waitingForStepUp = false;
+            afterStepUp = true;
+            setAdminAccess('checking');
+            void probe();
+        };
+        const onStepUpCancelled = () => {
+            if (!waitingForStepUp) return;
+            waitingForStepUp = false;
+            setAdminAccess('denied');
+            navigate('/account/profile');
+        };
+        window.addEventListener(AUTH_STEP_UP_COMPLETE, onStepUpComplete);
+        window.addEventListener(AUTH_STEP_UP_CANCELLED, onStepUpCancelled);
+
+        void probe();
         return () => {
             cancelled = true;
+            window.removeEventListener(AUTH_STEP_UP_COMPLETE, onStepUpComplete);
+            window.removeEventListener(AUTH_STEP_UP_CANCELLED, onStepUpCancelled);
         };
         // token is intentionally omitted from deps: silent refreshes rotate the
         // token string but do not change the session — re-probing on every
@@ -182,7 +219,11 @@ export default function AdminLayout() {
     if (adminAccess !== 'allowed') {
         return (
             <div className="h-screen bg-background flex items-center justify-center text-muted-foreground text-sm">
-                {adminAccess === 'checking' ? 'Verifying admin access…' : 'Redirecting…'}
+                {adminAccess === 'checking'
+                    ? 'Verifying admin access…'
+                    : adminAccess === 'stepup'
+                        ? 'Waiting for identity verification…'
+                        : 'Redirecting…'}
             </div>
         );
     }

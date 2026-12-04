@@ -24,14 +24,67 @@
 
 use crate::services::api_key_service::CreateApiKeyParams;
 use crate::state::AppState;
-use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+use axum::{
+    extract::{Query, State},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
 use serde::{Deserialize, Serialize};
 use shared_types::{generate_id, validation, AppError, Result};
 
 // ─── Router ───────────────────────────────────────────────────────────────────
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/provision", post(provision_tenant))
+    Router::new()
+        .route("/provision", post(provision_tenant))
+        .route("/slug-available", get(slug_available))
+}
+
+// ─── Slug availability ────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct SlugAvailableQuery {
+    pub slug: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SlugAvailableResponse {
+    pub available: bool,
+    /// Human-readable reason when `available` is false.
+    pub message: Option<&'static str>,
+}
+
+/// `GET /api/v1/tenants/slug-available?slug=<slug>`
+///
+/// Lets the signup wizard reject an invalid or taken slug on step 1 instead of
+/// after the admin form is submitted.  Uses the same validation and uniqueness
+/// query as `provision_tenant`.  Rate-limited with the signup limiter.
+pub async fn slug_available(
+    State(state): State<AppState>,
+    Query(q): Query<SlugAvailableQuery>,
+) -> Result<Json<SlugAvailableResponse>> {
+    if !validation::validate_slug(&q.slug) {
+        return Ok(Json(SlugAvailableResponse {
+            available: false,
+            message: Some(
+                "Slug must be 3–63 characters: lowercase letters, numbers and single hyphens",
+            ),
+        }));
+    }
+
+    let taken: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizations WHERE slug = $1)")
+            .bind(&q.slug)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| AppError::Internal(format!("slug check: {e}")))?;
+
+    Ok(Json(SlugAvailableResponse {
+        available: !taken,
+        message: taken.then_some("That slug is already taken — choose a different one"),
+    }))
 }
 
 // ─── Request / Response types ─────────────────────────────────────────────────
