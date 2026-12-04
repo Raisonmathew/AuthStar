@@ -179,10 +179,16 @@ class APIClient {
         if (!getInMemoryToken()) return;
 
         try {
+            // The refresh endpoint is a cookie-authenticated POST, so the CSRF
+            // middleware requires the double-submit header here too.
+            const csrf = await this.ensureCsrfToken();
             const response = await axios.post(
                 '/api/v1/token/refresh',
                 {},
-                { withCredentials: true }
+                {
+                    withCredentials: true,
+                    headers: csrf ? { 'x-csrf-token': csrf } : undefined,
+                }
             );
 
             const newToken: string = response.data.jwt;
